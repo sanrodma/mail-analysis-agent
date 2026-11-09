@@ -1,0 +1,11 @@
+google-api-python-client>=2.150.0
+google-auth-oauthlib>=1.2.1
+langchain-anthropic>=0.3.0
+langchain-core>=0.3.20
+langchain-groq>=0.2.1
+langchain-openai>=0.2.10
+openpyxl>=3.1.5
+python-docx>=1.1.2
+python-dotenv>=1.0.1
+python-pptx>=1.0.2
+streamlit>=1.40.0
