@@ -3,12 +3,13 @@ title: Mail Analysis Agent
 emoji: 📬
 colorFrom: blue
 colorTo: purple
-sdk: gradio
+sdk: static
+app_file: index.html
 ---
 
 # Mail Analysis Agent
 
-The hosted Space is a privacy-first demonstration using synthetic sample
-messages only. It does not connect to Gmail or accept credentials. See
-[README.TXT](./README.TXT) for the distinction between the local application
-and hosted demo, data handling, and deletion instructions.
+The hosted Space is a browser-only privacy demo using synthetic messages. It
+does not connect to Gmail, accept credentials, or require compute/GPU
+hardware. See [README.TXT](./README.TXT) for data-handling and deletion
+details.

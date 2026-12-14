@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Mail Analysis Agent — Privacy Demo</title>
+  <style>
+    :root {
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #172033;
+      background: #f3f6fb;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+    }
+
+    * { box-sizing: border-box; }
+
+    body { margin: 0; }
+
+    main {
+      width: min(1120px, calc(100% - 32px));
+      margin: 32px auto;
+    }
+
+    h1, h2 { margin-top: 0; }
+    h1 { margin-bottom: 8px; }
+    h2 { font-size: 1.2rem; }
+
+    .intro, section {
+      margin-bottom: 20px;
+      padding: 22px;
+      border: 1px solid #dce3ee;
+      border-radius: 12px;
+      background: #fff;
+    }
+
+    .notice {
+      padding: 14px 16px;
+      border-left: 4px solid #2670d8;
+      background: #eef5ff;
+    }
+
+    .notice p:last-child { margin-bottom: 0; }
+    .muted, .status { color: #4b5870; }
+    .status { min-height: 1.5em; margin: 10px 0; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    label { display: block; margin: 12px 0 6px; font-weight: 650; }
+
+    input, textarea, select {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #aeb9ca;
+      border-radius: 7px;
+      color: inherit;
+      background: #fff;
+      font: inherit;
+    }
+
+    textarea { min-height: 95px; resize: vertical; }
+    output { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+    button {
+      margin: 12px 8px 0 0;
+      padding: 10px 15px;
+      border: 0;
+      border-radius: 7px;
+      color: #fff;
+      background: #145fc0;
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    button:hover { background: #0e4d9d; }
+    button.secondary { color: #172033; background: #e6ebf3; }
+    button.danger { background: #a52e37; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible,
+    select:focus-visible { outline: 3px solid #72a8f3; outline-offset: 2px; }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: 10px; border-bottom: 1px solid #dce3ee; vertical-align: top; }
+    th { background: #f3f6fb; }
+    td { overflow-wrap: anywhere; }
+
+    .delete-row { margin-top: 16px; }
+    .delete-row label { display: inline-flex; align-items: flex-start; gap: 9px; }
+    .delete-row input { width: auto; margin-top: 5px; }
+
+    @media (max-width: 700px) {
+      main { width: min(100% - 20px, 1120px); margin: 14px auto; }
+      .grid { grid-template-columns: 1fr; }
+      .intro, section { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="intro">
+      <h1>Mail Analysis Agent — privacy-first demo</h1>
+      <p class="notice">
+        <strong>Synthetic examples only.</strong> This page has no Gmail connection,
+        OAuth, credentials, uploads, or real model calls. Never enter private email
+        content, passwords, OAuth tokens, or API keys.
+      </p>
+      <p>
+        Search, analysis, simulated actions, and drafts run in this browser tab.
+        They are not submitted to Hugging Face or saved by this page. Refresh or
+        close the tab to discard the session, or use the manual clear control below.
+        Hugging Face may process ordinary page-request and network logs.
+      </p>
+    </header>
+
+    <section aria-labelledby="retrieval-heading">
+      <h2 id="retrieval-heading">Screen A — Retrieval &amp; Analysis</h2>
+      <div class="grid">
+        <div>
+          <label for="query">Demo search terms (not Gmail search syntax)</label>
+          <input id="query" type="search" placeholder="invoice">
+        </div>
+        <div>
+          <label for="max-emails">Maximum examples</label>
+          <input id="max-emails" type="number" min="1" max="3" value="3">
+        </div>
+      </div>
+      <button id="get-emails" type="button">Get demo emails</button>
+      <p id="retrieval-status" class="status" role="status" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Date</th><th>From</th><th>Subject</th><th>Status</th></tr>
+          </thead>
+          <tbody id="email-rows">
+            <tr><td colspan="4" class="muted">No examples loaded yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <label for="task">Task description</label>
+      <textarea id="task" placeholder="Summarize invoices and identify due dates."></textarea>
+      <div class="grid">
+        <div>
+          <label for="format">Output format</label>
+          <select id="format">
+            <option value="CSV">CSV (copy into a spreadsheet)</option>
+            <option value="TXT">Plain text</option>
+          </select>
+        </div>
+      </div>
+      <button id="analyze" type="button">Run demo analysis</button>
+      <button id="copy-report" class="secondary" type="button">Copy report</button>
+      <button id="download-report" class="secondary" type="button">Download report</button>
+      <p id="analysis-status" class="status" role="status" aria-live="polite"></p>
+      <label for="report">Demo report</label>
+      <textarea id="report" rows="12" readonly></textarea>
+    </section>
+
+    <section aria-labelledby="agent-heading">
+      <h2 id="agent-heading">Screen B — Agentic Workspace</h2>
+      <p class="muted">All actions below are simulated in this tab; nothing is sent, saved, or changed in Gmail.</p>
+      <label for="system-prompt">System prompt</label>
+      <textarea id="system-prompt">Act only on the synthetic messages shown in this demo.</textarea>
+      <label for="user-prompt">User prompt / demo instruction</label>
+      <textarea id="user-prompt" placeholder="Search the sample inbox or simulate archiving a message."></textarea>
+      <div class="grid">
+        <div>
+          <label for="action">Simulated action</label>
+          <select id="action">
+            <option>Search sample inbox</option>
+            <option>Create sample draft</option>
+            <option>Simulate archive</option>
+            <option>Simulate move to Trash</option>
+            <option>Simulate attachment download</option>
+          </select>
+        </div>
+        <div>
+          <label for="message-id">Synthetic message</label>
+          <select id="message-id">
+            <option value="demo-001">demo-001 — sample invoice</option>
+            <option value="demo-002">demo-002 — sample itinerary</option>
+            <option value="demo-003">demo-003 — sample support request</option>
+          </select>
+        </div>
+      </div>
+      <label for="draft-text">Simulated draft text</label>
+      <textarea id="draft-text" placeholder="This text stays in this browser tab only."></textarea>
+      <button id="execute-action" type="button">Execute demo action</button>
+      <p id="agent-status" class="status" role="status" aria-live="polite"></p>
+      <label for="action-log">Session action log</label>
+      <textarea id="action-log" rows="7" readonly>No simulated actions yet.</textarea>
+    </section>
+
+    <section aria-labelledby="delete-heading">
+      <h2 id="delete-heading">Delete this session's data</h2>
+      <p>
+        To clear the current tab immediately, confirm below and click the button.
+        This clears the page fields, report, sample results, drafts, and action log.
+        Refreshing or closing the tab also discards its in-memory state.
+      </p>
+      <div class="delete-row">
+        <label for="confirm-clear">
+          <input id="confirm-clear" type="checkbox">
+          <span>I understand: clear this demo session and its visible results.</span>
+        </label>
+      </div>
+      <button id="clear-session" class="danger" type="button">Clear my session now</button>
+      <p id="clear-status" class="status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <script>
+    "use strict";
+
+    const samples = [
+      {
+        id: "demo-001",
+        date: "2025-03-10",
+        from: "billing@example.test",
+        subject: "Invoice for sample order 1042",
+        body: "This synthetic invoice example has a total of $42.00 and a due date of March 31."
+      },
+      {
+        id: "demo-002",
+        date: "2025-03-08",
+        from: "travel@example.test",
+        subject: "Sample itinerary confirmation",
+        body: "This synthetic itinerary example is for a fictional trip on April 12."
+      },
+      {
+        id: "demo-003",
+        date: "2025-03-05",
+        from: "support@example.test",
+        subject: "Your sample support request",
+        body: "This synthetic support example shows a request marked as resolved."
+      }
+    ];
+
+    const byId = (id) => document.getElementById(id);
+    const defaultSystemPrompt = "Act only on the synthetic messages shown in this demo.";
+    let session = newSession();
+
+    function newSession() {
+      return { emails: [], statuses: {}, drafts: [], actions: [] };
+    }
+
+    function renderEmails() {
+      const body = byId("email-rows");
+      body.replaceChildren();
+      if (session.emails.length === 0) {
+        const row = body.insertRow();
+        const cell = row.insertCell();
+        cell.colSpan = 4;
+        cell.className = "muted";
+        cell.textContent = "No matching synthetic examples.";
+        return;
+      }
+
+      for (const email of session.emails) {
+        const row = body.insertRow();
+        [email.date, email.from, email.subject, email.status || "Inbox"].forEach((value) => {
+          row.insertCell().textContent = value;
+        });
+      }
+    }
+
+    function setActionLog() {
+      byId("action-log").value = session.actions.length
+        ? session.actions.join("\n\n")
+        : "No simulated actions yet.";
+    }
+
+    function csvCell(value) {
+      return `"${String(value).replaceAll('"', '""')}"`;
+    }
+
+    byId("get-emails").addEventListener("click", () => {
+      const terms = byId("query").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+      const limit = Math.max(1, Math.min(Number.parseInt(byId("max-emails").value, 10) || 1, 3));
+      session.emails = samples
+        .filter((email) => session.statuses[email.id] !== "In Trash")
+        .filter((email) => {
+          const text = Object.values(email).join(" ").toLocaleLowerCase();
+          return terms.every((term) => text.includes(term));
+        })
+        .slice(0, limit)
+        .map((email) => ({ ...email, status: session.statuses[email.id] || "Inbox" }));
+      renderEmails();
+      byId("retrieval-status").textContent =
+        `Loaded ${session.emails.length} synthetic message(s). No Gmail account was accessed.`;
+    });
+
+    byId("analyze").addEventListener("click", () => {
+      if (session.emails.length === 0) {
+        byId("analysis-status").textContent = "Get demo emails first.";
+        return;
+      }
+      const task = byId("task").value.trim();
+      if (!task) {
+        byId("analysis-status").textContent = "Enter a task description.";
+        return;
+      }
+
+      if (byId("format").value === "CSV") {
+        const lines = [
+          ["Date", "From", "Subject", "Summary"].map(csvCell).join(","),
+          ...session.emails.map((email) =>
+            [email.date, email.from, email.subject, email.body].map(csvCell).join(",")
+          )
+        ];
+        byId("report").value = lines.join("\r\n");
+      } else {
+        byId("report").value = [
+          `DEMO ONLY — TXT output\nTask: ${task}`,
+          "No model was called; the following examples are synthetic.",
+          ...session.emails.map((email, index) =>
+            `${index + 1}. ${email.subject}\nDate: ${email.date}\nFrom: ${email.from}\nSummary: ${email.body}`
+          )
+        ].join("\n\n");
+      }
+      byId("analysis-status").textContent = "Demo report created locally in this tab. No model was called.";
+    });
+
+    byId("copy-report").addEventListener("click", async () => {
+      const report = byId("report").value;
+      if (!report) {
+        byId("analysis-status").textContent = "Create a report first.";
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(report);
+        byId("analysis-status").textContent = "Report copied from this browser tab.";
+      } catch {
+        byId("report").focus();
+        byId("report").select();
+        byId("analysis-status").textContent = "Clipboard access was unavailable; select and copy the report.";
+      }
+    });
+
+    byId("download-report").addEventListener("click", () => {
+      const report = byId("report").value;
+      if (!report) {
+        byId("analysis-status").textContent = "Create a report first.";
+        return;
+      }
+      const isCsv = byId("format").value === "CSV";
+      const blob = new Blob([report], { type: isCsv ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = isCsv ? "synthetic-mail-demo.csv" : "synthetic-mail-demo.txt";
+      link.click();
+      URL.revokeObjectURL(url);
+      byId("analysis-status").textContent = "Downloaded locally by your browser.";
+    });
+
+    byId("execute-action").addEventListener("click", () => {
+      if (!byId("system-prompt").value.trim()) {
+        byId("agent-status").textContent = "Enter a system prompt.";
+        return;
+      }
+      if (!byId("user-prompt").value.trim()) {
+        byId("agent-status").textContent = "Enter a demo instruction.";
+        return;
+      }
+
+      const action = byId("action").value;
+      const messageId = byId("message-id").value;
+      const email = session.emails.find((item) => item.id === messageId);
+      let result;
+
+      if (action === "Search sample inbox") {
+        result = `Found ${session.emails.length} synthetic message(s) in this session.`;
+      } else if (action === "Create sample draft") {
+        const draft = byId("draft-text").value.trim();
+        if (!draft) {
+          byId("agent-status").textContent = "Enter draft text first.";
+          return;
+        }
+        session.drafts.push(draft);
+        result = "Created a simulated draft in this tab only. Nothing was sent or saved.";
+      } else if (action === "Simulate archive" || action === "Simulate move to Trash") {
+        if (!email) {
+          byId("agent-status").textContent = "Load and select a demo message first.";
+          return;
+        }
+        const status = action === "Simulate archive" ? "Archived" : "In Trash";
+        session.statuses[messageId] = status;
+        session.emails = session.emails.map((item) =>
+          item.id === messageId ? { ...item, status } : item
+        );
+        renderEmails();
+        result = `Simulated ${status.toLocaleLowerCase()} for ${messageId}. No Gmail action occurred.`;
+      } else if (action === "Simulate attachment download") {
+        if (!email) {
+          byId("agent-status").textContent = "Load and select a demo message first.";
+          return;
+        }
+        result = "This sample message has no downloadable file. No file was written.";
+      } else {
+        byId("agent-status").textContent = "Unsupported demo action.";
+        return;
+      }
+
+      result += "\n\nDemo only: no LLM was called. Prompts were not sent to a model.";
+      session.actions.push(`${action}: ${result}`);
+      setActionLog();
+      byId("agent-status").textContent = result;
+    });
+
+    byId("clear-session").addEventListener("click", () => {
+      if (!byId("confirm-clear").checked) {
+        byId("clear-status").textContent = "Check the confirmation box before clearing this session.";
+        return;
+      }
+
+      session = newSession();
+      ["query", "task", "draft-text", "user-prompt", "report"].forEach((id) => {
+        byId(id).value = "";
+      });
+      byId("system-prompt").value = defaultSystemPrompt;
+      byId("format").value = "CSV";
+      byId("max-emails").value = "3";
+      byId("confirm-clear").checked = false;
+      byId("retrieval-status").textContent = "";
+      byId("analysis-status").textContent = "";
+      byId("agent-status").textContent = "";
+      byId("clear-status").textContent = "This tab's demo data and visible results have been cleared.";
+      setActionLog();
+      renderEmails();
+    });
+  </script>
+</body>
+</html>

@@ -6,7 +6,6 @@ Requires-Python: >=3.10
 Description-Content-Type: text/plain
 Requires-Dist: google-api-python-client>=2.150.0
 Requires-Dist: google-auth-oauthlib>=1.2.1
-Requires-Dist: gradio<7.0,>=5.0
 Requires-Dist: langchain-anthropic>=0.3.0
 Requires-Dist: langchain-core>=0.3.20
 Requires-Dist: langchain-groq>=0.2.1
@@ -22,7 +21,7 @@ Mail Analysis Agent
 ===================
 
 A local-first Streamlit application for searching and analyzing Gmail. The
-Hugging Face Space is a separate Gradio demonstration that uses synthetic
+Hugging Face Space is a separate static demonstration that uses synthetic
 messages only and does not connect to Gmail. The local app keeps OAuth tokens
 in memory only; do not enter credentials or private email content in the
 public hosted demo.
@@ -148,36 +147,37 @@ select an export format automatically.
 Hugging Face hosted demo and privacy
 ------------------------------------
 
-The Space runs the Gradio app described in README.md; it is deliberately not
-the local Gmail application. It contains no Gmail OAuth flow, token input,
-provider API keys, database, file uploads, or real LLM integration. It uses
-synthetic example messages and simulated actions. It never requests Gmail
-scopes or calls the Gmail API. This is intentional: asking users to paste a
-Gmail access/refresh token into a public Space would transmit a bearer
-credential to the Space and is not an acceptable privacy-preserving login
-method.
+The Space is a browser-only Static app described by `index.html` and
+`README.md`; it is deliberately separate from the local Gmail application.
+It contains no Gmail OAuth flow, token input, provider API keys, backend,
+database, file uploads, or real LLM integration. It uses synthetic examples
+and simulated actions only. It never requests Gmail scopes or calls the Gmail
+API. Asking users to paste a Gmail token into a public Space would expose a
+bearer credential to the service, so that functionality is intentionally not
+provided.
 
-The hosted demo receives the search/task/action text submitted through the
-browser and processes it on Hugging Face's Space server over HTTPS. Do not
-enter real email text, personal information, passwords, OAuth tokens, or API
-keys. The demo holds its synthetic mailbox and action state in a per-browser
-Gradio session in server memory. It does not intentionally write session data
-to a database, output file, or application log, and it makes no external LLM
-calls. Hugging Face may process service/network logs according to its own
-policies; the application cannot delete platform operational logs.
+The browser downloads the static page from Hugging Face over HTTPS. Search,
+analysis, drafts, simulated actions, and report generation then run locally
+in the page's JavaScript. The page has no external scripts or network calls;
+submitted text is not posted to Hugging Face or sent to a model. Reports are
+created in browser memory and downloads are initiated by the browser. Do not
+enter real email content, personal information, passwords, OAuth tokens, or
+API keys. Hugging Face may still process ordinary page-request/network logs
+under its own policies; the application cannot delete platform logs.
 
-Automatic cleanup: closing or refreshing the browser tab removes the Gradio
-session state. If the tab remains open, session state expires after 15 minutes.
-Manual cleanup: in the demo, check "I understand: clear this demo session and
-its visible results", click "Clear my session now", and verify the success
-message and empty results. If you cannot access the app, close the tab; session
-expiry is the fallback. Restarting or stopping the Space also discards its
-in-memory sessions. No persistent Hugging Face storage bucket is used.
+This static demo requires no CPU or GPU runtime, so it avoids the ZeroGPU
+startup check that requires a `@spaces.GPU` function. The Space metadata uses
+`sdk: static` and `app_file: index.html`. If Hugging Face continues starting
+the old Gradio/ZeroGPU configuration after deployment, create a Static Space
+and update the GitHub Actions `HF_SPACE_ID` variable to point to it.
 
-The Space requires the Gradio SDK. Hugging Face account and hardware
-eligibility can change; confirm that your account permits the selected free
-hardware before deploying. ZeroGPU is not used for inference by this
-synthetic-data demonstration.
+Automatic cleanup: closing or refreshing the browser tab discards its
+in-memory page state. Manual cleanup: check "I understand: clear this demo
+session and its visible results", click "Clear my session now", and verify
+the success message and empty results. This page does not use browser storage
+such as localStorage or cookies for demo content. Restarting or deleting the
+Space does not substitute for deleting GitHub data or Hugging Face operational
+logs.
 
 GitHub Actions can deploy source to the Space using the GitHub repository
 secret HF_TOKEN and variable HF_SPACE_ID. HF_TOKEN is consumed by the GitHub
@@ -193,6 +193,22 @@ repository/runtime but is not a substitute for deleting a GitHub repository,
 revoking a GitHub Actions token, or removing data from any third-party
 operational logs. If a deployment token may have been exposed, revoke it in
 Hugging Face token settings and replace the GitHub HF_TOKEN secret.
+
+Before switching an existing Space from the older Gmail-enabled Docker
+version, pause it and inspect its Settings:
+
+1. Under Variables and secrets, remove any old GMAIL_CLIENT_ID,
+   GMAIL_CLIENT_SECRET, OPENAI_API_KEY, GROQ_API_KEY, ANTHROPIC_API_KEY, or
+   other application credential. The new demo does not use any of them.
+2. Under Storage, check whether a persistent bucket or volume is attached.
+   This app does not need one. If an old volume contains workspace.sqlite3,
+   email exports, attachments, or tokens, remove those files from the volume
+   or detach and delete the volume according to Hugging Face's controls.
+3. Deploy the Static version and verify the Space shows the synthetic demo
+   before making it public again. The static page has no access to the old
+   Docker app's database or files.
+4. Keep HF_TOKEN only in GitHub Settings > Secrets and variables > Actions
+   > Secrets for deployment. It must not be added as a Space secret.
 
 The local Windows Streamlit app is separate: it accesses the Gmail account
 after local OAuth consent, saves email data and analysis results under the
@@ -210,5 +226,35 @@ history under %USERPROFILE%\.my_mail_bot\workspace.sqlite3. It is not encrypted
 by the application; protect your Windows account and local disk. The separate
 knowledge index stores query/summary pairs under
 %USERPROFILE%\.my_mail_bot\knowledge.sqlite3. Neither database stores OAuth tokens.
-The output directory must be selected by the user; the application rejects
-parent-directory traversal and creates only its timestamped child directory.
+The default report and attachment output folder is
+%USERPROFILE%\Documents\Mail Analysis, unless changed in the UI or with
+MAIL_OUTPUT_DIR. Reports are in timestamped subfolders; retrieved attachment
+files are in dated subfolders. The application rejects parent-directory
+traversal for the configured output folder.
+
+Local data deletion (Windows)
+-----------------------------
+
+1. In the local app, click **Disconnect Gmail**. This drops the in-memory
+   credentials for the current Streamlit session. Close the app's terminal
+   with Ctrl+C to stop the local server.
+2. In **Manage saved queries and analysis results**, use **Delete Emails** to
+   remove retrieved email records while keeping the query, or **Delete Both**
+   to remove a query and its associated database records/results. Use
+   **Reset Database** to remove all workspace database rows. These actions do
+   not remove all output files.
+3. In File Explorer, review and delete the output folder you configured. By
+   default this is
+   %USERPROFILE%\Documents\Mail Analysis. It may contain email attachments,
+   generated reports, and raw model responses. If you chose another folder,
+   delete that folder only after checking its contents.
+4. To remove all local workspace data and saved settings, close the app and
+   delete these specific items if present:
+   %USERPROFILE%\.my_mail_bot\workspace.sqlite3
+   %USERPROFILE%\.my_mail_bot\knowledge.sqlite3
+   %USERPROFILE%\.my_mail_bot\.env
+   The `.env` contains your locally saved API/OAuth client credentials; deleting
+   it does not revoke the credentials at their provider.
+5. To revoke the app's Gmail access, visit
+   https://myaccount.google.com/permissions and remove the app. Revoke or
+   rotate any provider API key separately in that provider's account settings.
