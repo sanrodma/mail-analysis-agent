@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .gmail import fetch_emails
 from .llm import analyze_emails
-from .output import create_run_directory, save_report
+from .output import create_run_directory, detect_format, save_report
 from .security import validate_output_directory
 from .vector_store import LocalKnowledgeStore
 from .workspace_store import WorkspaceStore
@@ -31,9 +33,14 @@ def run_analysis(
     account_email: str | None = None,
     force_refresh: bool = False,
     progress: Any = None,
-) -> tuple[Path, int]:
+    format_preference: str = "TXT",
+) -> tuple[Path, int, int, int, float]:
+    started_at = time.monotonic()
     if not prompt.strip():
         raise ValueError("Enter an analysis request before starting.")
+    selected_format = detect_format(format_preference)
+    if selected_format == "txt" and detect_format(prompt) != "txt":
+        selected_format = detect_format(prompt)
     root = validate_output_directory(destination)
     normalized_query = query.strip()
     query_id = None
@@ -47,8 +54,19 @@ def run_analysis(
             provider,
             model_name,
         )
-        if not force_refresh:
+        if force_refresh:
+            emails = fetch_emails(
+                service,
+                normalized_query,
+                limit,
+                progress=progress,
+                attachment_directory=root / datetime.now().strftime("%Y-%m-%d"),
+            )
+            workspace.save_cached_emails(query_id, emails)
+        else:
             emails = workspace.get_cached_emails(query_id)
+            if emails is None:
+                raise ValueError("Retrieve Gmail messages with Get Emails before running the analysis.")
     if emails is None:
         emails = fetch_emails(service, normalized_query, limit, progress=progress)
         if workspace and query_id:
@@ -62,6 +80,7 @@ def run_analysis(
     LOGGER.info("Retrieved %s emails for analysis", len(emails))
     digest = hashlib.sha256()
     digest.update(prompt.strip().encode("utf-8"))
+    digest.update(format_preference.casefold().encode("utf-8"))
     for email in emails:
         digest.update(email["date"].encode("utf-8"))
         digest.update(email["from"].encode("utf-8"))
@@ -84,34 +103,46 @@ def run_analysis(
         if workspace and query_id and account_email
         else None
     )
-    result = store.find_similar(knowledge_key) if store else None
-    if result:
-        LOGGER.info("Reusing a prior local result for the same request and email content")
+    success_count, error_count = 0, len(emails)
     try:
-        if not result:
-            result = analyze_emails(
-                emails=emails,
-                prompt=prompt.strip(),
-                provider=provider,
-                model_name=model_name,
-                api_key=api_key,
-                endpoint=endpoint,
-                hosted=hosted,
-                progress=progress,
-                response_dir=run_dir,
-            )
-        report_path = save_report(result, prompt, root, run_dir=run_dir)
+        outcome = analyze_emails(
+            emails=emails,
+            prompt=prompt.strip(),
+            provider=provider,
+            model_name=model_name,
+            api_key=api_key,
+            endpoint=endpoint,
+            hosted=hosted,
+            progress=progress,
+            response_dir=run_dir,
+            format_preference=format_preference,
+        )
+        result = outcome.content
+        success_count = outcome.success_count
+        error_count = outcome.error_count
+        report_path = save_report(
+            result,
+            prompt,
+            root,
+            file_format=selected_format,
+            run_dir=run_dir,
+        )
+        combined_results = run_dir / "analysis_results.txt"
+        if not combined_results.exists():
+            combined_results.write_text(result, encoding="utf-8")
     except Exception as exc:
         if workspace and analysis_id:
             workspace.finish_analysis(analysis_id, "error", error_message=str(exc))
         raise
     if workspace and analysis_id:
         workspace.finish_analysis(analysis_id, "complete", result_content=result)
+        for email in emails:
+            workspace.mark_email_processed(query_id, str(email.get("id", "")))
     if progress:
         progress(1, 1, "Saving report")
-    if store and not store.find_similar(knowledge_key):
+    if store:
         try:
             store.add(knowledge_key, result)
         except OSError:
             LOGGER.exception("The report was saved, but the local knowledge index could not be updated")
-    return report_path, len(emails)
+    return report_path, len(emails), success_count, error_count, time.monotonic() - started_at

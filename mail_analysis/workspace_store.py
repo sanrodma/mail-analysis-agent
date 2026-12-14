@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -50,6 +52,19 @@ class WorkspaceStore:
                     error_message TEXT,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS retrieved_emails (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    query_id TEXT NOT NULL,
+                    account_email TEXT NOT NULL,
+                    gmail_message_id TEXT NOT NULL,
+                    part1_json TEXT NOT NULL,
+                    part2_paths_json TEXT NOT NULL,
+                    retrieval_timestamp TEXT NOT NULL,
+                    is_processed_flag INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(query_id, gmail_message_id)
+                );
+                CREATE INDEX IF NOT EXISTS retrieved_emails_query
+                    ON retrieved_emails(query_id, retrieval_timestamp DESC);
                 CREATE INDEX IF NOT EXISTS analysis_history_account_created
                     ON analysis_history(account_email, created_at DESC);
                 CREATE INDEX IF NOT EXISTS analysis_history_query
@@ -73,11 +88,53 @@ class WorkspaceStore:
                 connection.execute(
                     "ALTER TABLE analysis_history ADD COLUMN output_root TEXT NOT NULL DEFAULT ''"
                 )
+            with connection:
+                cached_queries = connection.execute(
+                    """
+                    SELECT id, account_email, cached_emails, cached_at
+                    FROM saved_queries WHERE cached_emails IS NOT NULL
+                    """
+                ).fetchall()
+                for cached_query in cached_queries:
+                    cached_emails = json.loads(cached_query["cached_emails"])
+                    if not isinstance(cached_emails, list):
+                        continue
+                    for email in cached_emails:
+                        if not isinstance(email, dict) or not email.get("id"):
+                            continue
+                        connection.execute(
+                            """
+                            INSERT OR IGNORE INTO retrieved_emails
+                                (query_id, account_email, gmail_message_id, part1_json,
+                                 part2_paths_json, retrieval_timestamp, is_processed_flag)
+                            VALUES (?, ?, ?, ?, ?, ?, 0)
+                            """,
+                            (
+                                cached_query["id"],
+                                cached_query["account_email"],
+                                str(email["id"]),
+                                json.dumps(
+                                    {
+                                        key: value
+                                        for key, value in email.items()
+                                        if key != "attachment_paths"
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                                json.dumps(email.get("attachment_paths", []), ensure_ascii=False),
+                                cached_query["cached_at"] or _now(),
+                            ),
+                        )
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.path, timeout=10)
         connection.row_factory = sqlite3.Row
-        return connection
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def list_queries(self, account_email: str) -> list[dict[str, Any]]:
         with self._connect() as connection:
@@ -169,39 +226,143 @@ class WorkspaceStore:
                 existing["query_text"] != query_text or existing["result_limit"] != result_limit
             )
             cache_sql = ", cached_emails = NULL, cached_at = NULL" if cache_changed else ""
-            connection.execute(
-                f"""
-                UPDATE saved_queries
-                SET query_text = ?, result_limit = ?, prompt = ?, provider = ?, model_name = ?,
-                    updated_at = ?{cache_sql}
-                WHERE id = ?
-                """,
-                (query_text, result_limit, prompt, provider, model_name, _now(), query_id),
-            )
+            with connection:
+                connection.execute(
+                    f"""
+                    UPDATE saved_queries
+                    SET query_text = ?, result_limit = ?, prompt = ?, provider = ?, model_name = ?,
+                        updated_at = ?{cache_sql}
+                    WHERE id = ?
+                    """,
+                    (query_text, result_limit, prompt, provider, model_name, _now(), query_id),
+                )
+                if cache_changed:
+                    connection.execute(
+                        "DELETE FROM retrieved_emails WHERE query_id = ?", (query_id,)
+                    )
 
     def get_cached_emails(self, query_id: str) -> list[dict[str, Any]] | None:
         row = self.get_query(query_id)
         if row is None or row["cached_at"] is None:
             return None
+        stored_emails = self.list_retrieved_emails(query_id)
+        if stored_emails:
+            return stored_emails
         emails = json.loads(row["cached_emails"])
         if not isinstance(emails, list):
             raise TypeError("The local Gmail cache is malformed. Refresh the query to replace it.")
         return emails
 
     def save_cached_emails(self, query_id: str, emails: list[dict[str, Any]]) -> None:
+        retrieved_at = _now()
+        with self._connect() as connection, connection:
+            query = connection.execute(
+                "SELECT account_email FROM saved_queries WHERE id = ?", (query_id,)
+            ).fetchone()
+            if query is None:
+                raise ValueError(
+                    "Cannot cache Gmail messages for a saved query that does not exist."
+                )
+            connection.execute("DELETE FROM retrieved_emails WHERE query_id = ?", (query_id,))
+            connection.executemany(
+                """
+                    INSERT INTO retrieved_emails
+                        (query_id, account_email, gmail_message_id, part1_json,
+                         part2_paths_json, retrieval_timestamp, is_processed_flag)
+                    VALUES (?, ?, ?, ?, ?, ?, 0)
+                    """,
+                [
+                    (
+                        query_id,
+                        query["account_email"],
+                        str(email.get("id", "")),
+                        json.dumps(
+                            {
+                                key: value
+                                for key, value in email.items()
+                                if key != "attachment_paths"
+                            },
+                            ensure_ascii=False,
+                        ),
+                        json.dumps(email.get("attachment_paths", []), ensure_ascii=False),
+                        retrieved_at,
+                    )
+                    for email in emails
+                ],
+            )
+            connection.execute(
+                """
+                    UPDATE saved_queries
+                    SET cached_emails = ?, cached_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                (json.dumps(emails, ensure_ascii=False), retrieved_at, retrieved_at, query_id),
+            )
+
+    def list_retrieved_emails(self, query_id: str) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT gmail_message_id, part1_json, part2_paths_json,
+                       retrieval_timestamp, is_processed_flag
+                FROM retrieved_emails WHERE query_id = ?
+                ORDER BY retrieval_timestamp, id
+                """,
+                (query_id,),
+            ).fetchall()
+        result = []
+        for row in rows:
+            email = json.loads(row["part1_json"])
+            email["id"] = row["gmail_message_id"]
+            email["attachment_paths"] = json.loads(row["part2_paths_json"])
+            email["retrieval_timestamp"] = row["retrieval_timestamp"]
+            email["is_processed"] = bool(row["is_processed_flag"])
+            result.append(email)
+        return result
+
+    def mark_email_processed(self, query_id: str, message_id: str) -> None:
         with self._connect() as connection:
             connection.execute(
                 """
-                UPDATE saved_queries
-                SET cached_emails = ?, cached_at = ?, updated_at = ?
-                WHERE id = ?
+                UPDATE retrieved_emails SET is_processed_flag = 1
+                WHERE query_id = ? AND gmail_message_id = ?
                 """,
-                (json.dumps(emails, ensure_ascii=False), _now(), _now(), query_id),
+                (query_id, message_id),
             )
 
     def delete_query_cache(self, query_id: str) -> None:
+        with self._connect() as connection, connection:
+            connection.execute("DELETE FROM retrieved_emails WHERE query_id = ?", (query_id,))
+            connection.execute("DELETE FROM saved_queries WHERE id = ?", (query_id,))
+
+    def delete_query(self, query_id: str) -> None:
         with self._connect() as connection:
             connection.execute("DELETE FROM saved_queries WHERE id = ?", (query_id,))
+
+    def delete_emails(self, query_id: str) -> None:
+        with self._connect() as connection, connection:
+            connection.execute("DELETE FROM retrieved_emails WHERE query_id = ?", (query_id,))
+            connection.execute(
+                """
+                    UPDATE saved_queries SET cached_emails = NULL, cached_at = NULL
+                    WHERE id = ?
+                    """,
+                (query_id,),
+            )
+
+    def reset_database(self) -> None:
+        with self._connect() as connection, connection:
+            connection.execute("DELETE FROM retrieved_emails")
+            connection.execute("DELETE FROM analysis_history")
+            connection.execute("DELETE FROM saved_queries")
+
+    def delete_all_for_query(self, query_id: str) -> list[dict[str, Any]]:
+        analyses = self.list_analyses_for_query(query_id)
+        with self._connect() as connection, connection:
+            connection.execute("DELETE FROM retrieved_emails WHERE query_id = ?", (query_id,))
+            connection.execute("DELETE FROM analysis_history WHERE query_id = ?", (query_id,))
+            connection.execute("DELETE FROM saved_queries WHERE id = ?", (query_id,))
+        return analyses
 
     def create_analysis(
         self,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 import re
 import threading
@@ -206,10 +207,16 @@ def _attachment_metadata(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return attachments
 
 
-def fetch_emails(service: Any, query: str, limit: int, progress: Any = None) -> list[dict[str, Any]]:
+def fetch_emails(
+    service: Any,
+    query: str,
+    limit: int,
+    progress: Any = None,
+    attachment_directory: Path | None = None,
+) -> list[dict[str, Any]]:
     response = _retry_api_call(service.users().messages().list(userId="me", q=query, maxResults=limit))
     messages = response.get("messages", [])
-    emails: list[dict[str, str]] = []
+    emails: list[dict[str, Any]] = []
     for index, message in enumerate(messages, 1):
         full = _retry_api_call(
             service.users().messages().get(userId="me", id=message["id"], format="full")
@@ -218,16 +225,22 @@ def fetch_emails(service: Any, query: str, limit: int, progress: Any = None) -> 
             header["name"].lower(): _decode_header(header.get("value", ""))
             for header in full.get("payload", {}).get("headers", [])
         }
-        emails.append(
-            {
-                "id": full["id"],
-                "subject": headers.get("subject", "(no subject)"),
-                "from": headers.get("from", ""),
-                "date": headers.get("date", ""),
-                "body": _extract_body(full.get("payload", {}))[:50000],
-                "attachments": _attachment_metadata(full.get("payload", {})),
-            }
-        )
+        email = {
+            "id": full["id"],
+            "to": headers.get("to", ""),
+            "subject": headers.get("subject", "(no subject)"),
+            "from": headers.get("from", ""),
+            "date": headers.get("date", ""),
+            "body": _extract_body(full.get("payload", {}))[:50000],
+            "attachments": _attachment_metadata(full.get("payload", {})),
+        }
+        if attachment_directory:
+            email["attachment_paths"] = [
+                str(path) for path in _save_message_attachments(service, full, attachment_directory)
+            ]
+        else:
+            email["attachment_paths"] = []
+        emails.append(email)
         if progress:
             progress(index, len(messages), "Retrieving")
     return emails
@@ -280,34 +293,91 @@ def download_message_attachments(
         details = _retry_api_call(
             service.users().messages().get(userId="me", id=message_id, format="full")
         )
-        used_names: set[str] = set()
-        for item in _attachment_metadata(details.get("payload", {})):
-            attachment_id = item.get("attachment_id")
-            if attachment_id:
-                attachment = _retry_api_call(
-                    service.users()
-                    .messages()
-                    .attachments()
-                    .get(userId="me", messageId=message_id, id=attachment_id)
-                )
-                encoded = attachment.get("data", "")
-            else:
-                encoded = _find_attachment_data(details.get("payload", {}), item["filename"])
-            if not encoded:
-                raise RuntimeError(f"Could not retrieve attachment {item['filename']!r}.")
-            content = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
-            base_name = _safe_filename(item["filename"])
-            candidate = base_name
-            stem, suffix = Path(base_name).stem, Path(base_name).suffix
-            index = 1
-            while candidate.casefold() in used_names or (destination / candidate).exists():
-                candidate = f"{stem}_{index}{suffix}"
-                index += 1
-            used_names.add(candidate.casefold())
-            path = destination / candidate
-            path.write_bytes(content)
-            saved.append(path)
+        saved.extend(_save_message_attachments(service, details, destination))
     return saved
+
+
+def _save_message_attachments(
+    service: Any,
+    message: dict[str, Any],
+    destination: Path,
+    filename: str | None = None,
+) -> list[Path]:
+    destination.mkdir(parents=True, exist_ok=True)
+    message_id = message.get("id")
+    if not isinstance(message_id, str):
+        raise TypeError("A Gmail message has no ID.")
+    saved: list[Path] = []
+    items = _attachment_metadata(message.get("payload", {}))
+    if filename is not None:
+        items = [item for item in items if item["filename"] == filename]
+        if not items:
+            raise ValueError(f"No attachment named {filename!r} exists on this Gmail message.")
+    for item in items:
+        attachment_id = item.get("attachment_id")
+        if attachment_id:
+            attachment = _retry_api_call(
+                service.users()
+                .messages()
+                .attachments()
+                .get(userId="me", messageId=message_id, id=attachment_id)
+            )
+            encoded = attachment.get("data", "")
+        else:
+            encoded = _find_attachment_data(message.get("payload", {}), item["filename"])
+        if not encoded:
+            raise RuntimeError(f"Could not retrieve attachment {item['filename']!r}.")
+        content = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+        digest = hashlib.sha256(
+            message_id.encode("utf-8") + str(attachment_id or item["filename"]).encode("utf-8") + content
+        ).hexdigest()
+        suffix = Path(_safe_filename(item["filename"])).suffix
+        path = destination / f"attachment_{digest}{suffix}"
+        if not path.exists():
+            path.write_bytes(content)
+        saved.append(path)
+    return saved
+
+
+def download_attachment(
+    service: Any, message_id: str, filename: str, destination: Path
+) -> Path:
+    if not message_id.strip() or not filename.strip():
+        raise ValueError("A Gmail message ID and attachment filename are required.")
+    message = _retry_api_call(
+        service.users().messages().get(userId="me", id=message_id, format="full")
+    )
+    saved = _save_message_attachments(service, message, destination, filename)
+    if len(saved) != 1:
+        raise RuntimeError("The attachment download did not produce exactly one file.")
+    return saved[0]
+
+
+def download_attachment_by_index(
+    service: Any,
+    message_id: str,
+    attachment_index: int,
+    destination: Path,
+) -> Path:
+    if attachment_index < 1:
+        raise ValueError("Attachment indexes start at 1.")
+    message = _retry_api_call(
+        service.users().messages().get(userId="me", id=message_id, format="full")
+    )
+    attachments = _attachment_metadata(message.get("payload", {}))
+    if attachment_index > len(attachments):
+        raise ValueError(
+            f"Message has {len(attachments)} attachment(s); index {attachment_index} is invalid."
+        )
+    saved = _save_message_attachments(
+        service,
+        message,
+        destination,
+        filename=attachments[attachment_index - 1]["filename"],
+    )
+    if len(saved) != 1:
+        raise RuntimeError("The attachment download did not produce exactly one file.")
+    return saved[0]
 
 
 def _find_attachment_data(payload: dict[str, Any], filename: str) -> str | None:
@@ -325,6 +395,20 @@ def trash_messages(service: Any, message_ids: list[str]) -> None:
         _retry_api_call(
             service.users().messages().trash(userId="me", id=message_id)
         )
+
+
+def archive_message(service: Any, message_id: str) -> None:
+    if not message_id.strip():
+        raise ValueError("A Gmail message ID is required.")
+    _retry_api_call(
+        service.users()
+        .messages()
+        .modify(
+            userId="me",
+            id=message_id,
+            body={"removeLabelIds": ["INBOX"]},
+        )
+    )
 
 
 def create_gmail_draft(service: Any, to: str, subject: str, body: str) -> str:

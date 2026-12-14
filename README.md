@@ -3,11 +3,12 @@ title: Mail Analysis Agent
 emoji: 📬
 colorFrom: blue
 colorTo: purple
-sdk: docker
-app_port: 7860
+sdk: gradio
 ---
 
 # Mail Analysis Agent
 
-See [README.TXT](./README.TXT) for setup, Gmail OAuth configuration, model
-selection, privacy behavior, and deployment instructions.
+The hosted Space is a privacy-first demonstration using synthetic sample
+messages only. It does not connect to Gmail or accept credentials. See
+[README.TXT](./README.TXT) for the distinction between the local application
+and hosted demo, data handling, and deletion instructions.

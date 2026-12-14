@@ -6,6 +6,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+# gmail.modify supports reading, drafts, archiving, and trashing. No send scope
+# is requested because this application never sends email.
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 
 
