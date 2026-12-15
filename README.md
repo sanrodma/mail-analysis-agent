@@ -11,7 +11,7 @@ app_file: index.html
 
 The hosted Space is a browser-only privacy demo using synthetic messages. It
 does not connect to Gmail, accept credentials, or require compute/GPU
-hardware. See [README.TXT](./README.TXT) for data-handling and deletion
+hardware. See the [application documentation](https://github.com/sanrodma/mail-analysis-agent/blob/main/README.TXT) for data-handling and deletion
 details.
 
 ## Source code license and commercial use
